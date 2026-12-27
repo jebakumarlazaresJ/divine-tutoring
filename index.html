@@ -55,6 +55,10 @@ body.sharing #screen{display:block;width:100%;height:100%;aspect-ratio:auto}
 .range{font-size:12px;text-align:center}.range input{width:100%;height:auto;padding:0}
 #dock [aria-pressed=true]{background:var(--go);color:#fff}
 @media(max-width:860px){#them{height:auto;aspect-ratio:4/3}#tools,body.side aside{width:auto}.range{min-width:100px}}
+#name{height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px}
+#ask{background:#fff3cd;padding:4px 10px;border-radius:8px}
+#kick{color:var(--stop);border-color:var(--stop)}
+@media(max-width:860px){#ask{width:100%}}
 </style>
 </head>
 <body>
@@ -62,6 +66,9 @@ body.sharing #screen{display:block;width:100%;height:100%;aspect-ratio:auto}
   <h1>Divine’s Tutoring room</h1>
   <span id="status" role="status">Not connected</span>
   <button id="copy" hidden>Copy student link</button>
+  <input id="name" placeholder="Your name" aria-label="Your name" maxlength="30" hidden>
+  <span id="ask" hidden><b id="who"></b> wants to join <button id="admit">Admit</button> <button id="deny">Decline</button></span>
+  <button id="kick" hidden>Remove student</button>
   <button id="join">Start class</button>
 </header>
 <nav id="tools" aria-label="Whiteboard tools">
@@ -110,7 +117,7 @@ let peer, stream, link, call, screen, tool = 'pen', current = null, items = [], 
 const mine = [], pictures = {};
 const say = t => $('status').textContent = t;
 const newId = () => crypto.randomUUID();
-if (!isTeacher) { $('join').textContent = 'Join class'; $('clear').hidden = true; }
+if (!isTeacher) { $('name').hidden = false; $('join').textContent = 'Join class'; $('clear').hidden = true; }
 
 /* board */
 function redraw() {
@@ -251,9 +258,36 @@ $('chatbtn').onclick = () => {
 };
 $('leave').onclick = () => { peer?.destroy(); location.reload(); };
 
+let waiting = null, student = null;
+const calls = {};
+function turnAway(conn, c, text) {
+  if (conn.open) conn.send({ type: 'removed', text });
+  setTimeout(() => { c?.close(); conn.close(); }, 500);
+}
+function clearRequest() { waiting = null; $('ask').hidden = true; }
+$('admit').onclick = () => {
+  const conn = waiting;
+  if (!conn) return;
+  const c = calls[conn.peer];
+  clearRequest(); student = conn.peer; useLink(conn);
+  if (c) { c.answer(stream); useCall(c); }
+  $('kick').hidden = false;
+};
+$('deny').onclick = () => { turnAway(waiting, calls[waiting.peer], 'The teacher did not admit you'); clearRequest(); say('Waiting for your student'); };
+$('kick').onclick = () => {
+  turnAway(link, call, 'The teacher removed you from the class');
+  link = call = student = null;
+  $('them').srcObject = null; $('kick').hidden = true; endIncoming(); stopShare(); say('Student removed');
+};
 function useLink(conn) {
   link = conn;
   conn.on('data', m => {
+    if (link !== conn) return;
+    if (m.type === 'removed' && !isTeacher) {
+      peer.destroy(); stream.getTracks().forEach(t => t.stop()); stopShare(); endIncoming();
+      $('them').srcObject = null; return say(m.text);
+    }
+    if (m.type === 'all' && !isTeacher) say('Connected');
     if (m.type === 'item') upsert(m.item);
     if (m.type === 'remove') remove(m.id);
     if (m.type === 'all') { items = m.items; redraw(); }
@@ -261,8 +295,15 @@ function useLink(conn) {
     if (m.type === 'unshare') endIncoming();
     if (m.type === 'chat') { chat(isTeacher ? 'Student' : 'Teacher', m.text); if ($('chat').hidden) $('chatbtn').textContent = 'Chat (new)'; }
   });
-  conn.on('open', () => { say('Connected'); if (isTeacher) { send({ type: 'all', items }); send({ type: 'view', on: document.body.classList.contains('board') }); } });
-  conn.on('close', () => { say('The other person left'); $('them').srcObject = null; endIncoming(); stopShare(); });
+  const opened = () => {
+    if (!isTeacher) return say('Waiting for the teacher to admit you');
+    say('Connected'); send({ type: 'all', items }); send({ type: 'view', on: document.body.classList.contains('board') });
+  };
+  if (conn.open) opened(); else conn.on('open', opened);
+  conn.on('close', () => {
+    if (link !== conn) return;
+    link = null; say('The other person left'); $('them').srcObject = null; $('kick').hidden = true; endIncoming(); stopShare();
+  });
 }
 function useCall(c) { call = c; c.on('stream', s => $('them').srcObject = s); }
 
@@ -270,7 +311,7 @@ $('join').onclick = async () => {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: true });
   } catch { return say('Allow camera and microphone in the browser, then try again'); }
-  $('me').srcObject = stream; $('join').hidden = true; say('Connecting…');
+  $('me').srcObject = stream; $('join').hidden = true; $('name').hidden = true; say('Connecting…');
   let myId;
   if (isTeacher) {
     try { myId = localStorage.getItem('roomId'); } catch {}
@@ -282,7 +323,7 @@ $('join').onclick = async () => {
   peer.on('open', id => {
     if (!isTeacher) {
       peer.on('call', c => { if (c.peer === room && c.metadata?.screen) showScreen(c); });
-      useLink(peer.connect(room, { reliable: true }));
+      useLink(peer.connect(room, { reliable: true, metadata: { name: $('name').value.trim() } }));
       return useCall(peer.call(room, stream));
     }
     say('Waiting for your student'); $('copy').hidden = false;
@@ -292,15 +333,20 @@ $('join').onclick = async () => {
     };
   });
   if (isTeacher) {
-    let student;
     peer.on('connection', conn => {
-      if (link?.open && conn.peer !== student) return conn.close();
-      student = conn.peer; useLink(conn);
+      conn.on('open', () => {
+        if (waiting) return turnAway(conn, null, 'The teacher is busy. Please try again shortly');
+        waiting = conn; $('who').textContent = String(conn.metadata?.name || 'A student').slice(0, 30); $('ask').hidden = false;
+        conn.on('close', () => { if (waiting === conn) clearRequest(); });
+      });
     });
     peer.on('call', c => {
-      if (student && c.peer !== student) return c.close();
-      if (c.metadata?.screen) return showScreen(c);
-      c.answer(stream); useCall(c);
+      if (c.peer === student) {
+        if (c.metadata?.screen) return showScreen(c);
+        c.answer(stream); return useCall(c);
+      }
+      if (c.metadata?.screen) return c.close();
+      calls[c.peer] = c;
     });
   }
 };
