@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Divine’s Tutoring room</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--ink:#1b2430;--muted:#5d6978;--bg:#eef1f5;--panel:#fff;--line:#dce1e8;--go:#2349c5;--soft:#e8edfc;--stop:#c0322b}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{font:14px/1.4 "Figtree",system-ui,sans-serif;background:var(--bg);color:var(--ink);display:grid;grid-template:"top top top" 58px "rail stage side" minmax(0,1fr) "rail dock side" auto/92px minmax(0,1fr) 312px}
+button,input,select,.file{font:inherit;color:inherit}
+button,.file,select{height:38px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel);cursor:pointer;font-weight:500}
+button:hover,.file:hover{background:var(--soft)}
+:focus-visible,.file:focus-within{outline:2px solid var(--go);outline-offset:2px}
+header{grid-area:top;display:flex;align-items:center;gap:12px;padding:0 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+h1{font-size:17px;margin:0;margin-right:auto}
+#status{color:var(--muted);background:var(--bg);padding:6px 12px;border-radius:20px}
+#join{background:var(--go);border-color:var(--go);color:#fff}
+#tools{grid-area:rail;display:flex;flex-direction:column;gap:6px;padding:10px 8px;background:var(--panel);border-right:1px solid var(--line);overflow:auto}
+#tools>*{flex:none;width:100%;padding:0 4px;text-align:center}
+#tools button{border-color:transparent}
+#tools [aria-pressed=true]{background:var(--go);color:#fff}
+#color{height:38px;border:1px solid var(--line);border-radius:8px;background:none}
+.file{height:auto;padding:8px 4px;line-height:1.25}
+.file input{position:absolute;opacity:0;width:1px;height:1px}
+main{grid-area:stage;display:flex;align-items:center;justify-content:center;padding:14px;min-height:0;min-width:0}
+canvas{max-width:100%;max-height:100%;background:#fff;border-radius:10px;box-shadow:0 2px 14px #1b243026;touch-action:none;cursor:crosshair}
+#dock{grid-area:dock;display:flex;flex-wrap:wrap;justify-content:center;gap:8px;padding:0 8px 14px}
+#dock button{border-radius:20px}
+#leave{background:var(--stop);border-color:var(--stop);color:#fff}#leave:hover{background:#9e2721}
+aside{grid-area:side;display:flex;flex-direction:column;gap:8px;padding:10px;background:var(--panel);border-left:1px solid var(--line);min-height:0}
+video{width:100%;aspect-ratio:16/10;background:var(--ink);border-radius:10px;object-fit:contain;flex:none}
+video.big{position:fixed;inset:2%;width:96%;height:96%;z-index:5;aspect-ratio:auto}
+#log{flex:1;min-height:80px;overflow:auto;border-top:1px solid var(--line);padding-top:8px;overflow-wrap:anywhere}
+#msg{height:40px;flex:none;border:1px solid var(--line);border-radius:8px;padding:0 10px}
+@media(max-width:860px){body{display:block;height:auto}header{flex-wrap:wrap;padding:10px}#tools{flex-direction:row;overflow:auto}#tools>*{width:auto;padding:0 12px}main{padding:8px}aside{border:0}#log{flex:none;height:150px}}
+
+body{grid-template-columns:auto minmax(0,1fr) auto}
+#tools{width:104px;display:none}body.board:not(.sharing) #tools{display:flex}
+aside{grid-area:stage;padding:14px;background:none;border:0;min-width:0}
+#people{position:relative;flex:1;min-height:0}
+#them{width:100%;height:100%;aspect-ratio:auto}
+#me{position:absolute;right:12px;bottom:12px;width:min(240px,32%);border:2px solid #fff;margin:0}
+#chat{display:flex;flex-direction:column;gap:8px;flex:1;min-height:0}
+main,canvas#board,#screen{display:none}
+body.side main{display:flex}
+body.side aside{grid-area:side;width:300px;padding:10px;background:var(--panel);border-left:1px solid var(--line)}
+body.side #people{flex:none;display:flex;flex-direction:column;gap:8px}
+body.side #them{height:auto;aspect-ratio:16/10}
+body.side #me{position:static;width:100%;border:0}
+body.board:not(.sharing) canvas#board{display:block}
+body.sharing #screen{display:block;width:100%;height:100%;aspect-ratio:auto}
+.range{font-size:12px;text-align:center}.range input{width:100%;height:auto;padding:0}
+#dock [aria-pressed=true]{background:var(--go);color:#fff}
+@media(max-width:860px){#them{height:auto;aspect-ratio:4/3}#tools,body.side aside{width:auto}.range{min-width:100px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Divine’s Tutoring room</h1>
+  <span id="status" role="status">Not connected</span>
+  <button id="copy" hidden>Copy student link</button>
+  <button id="join">Start class</button>
+</header>
+<nav id="tools" aria-label="Whiteboard tools">
+  <button data-t="pen" aria-pressed="true">Pen</button>
+  <button data-t="line">Line</button>
+  <button data-t="rect">Box</button>
+  <button data-t="ellipse">Circle</button>
+  <button data-t="text">Text</button>
+  <button data-t="eraser">Eraser</button>
+  <input type="color" id="color" value="#14323b" aria-label="Colour">
+  <label class="range">Pen size<input type="range" id="size" min="1" max="24" value="5"></label>
+  <label class="range">Eraser size<input type="range" id="esize" min="10" max="150" value="40"></label>
+  <button id="undo">Undo</button>
+  <label class="file">Add image<input type="file" id="image" accept="image/*" hidden></label>
+  <button id="clear">Clear board</button>
+  <button id="save">Save board</button>
+</nav>
+<main>
+  <video id="screen" autoplay playsinline muted></video>
+  <canvas id="board" width="1600" height="900"></canvas></main>
+<div id="dock">
+  <button id="mic">Mute mic</button>
+  <button id="cam">Turn camera off</button>
+  <button id="wb" aria-pressed="false">Whiteboard</button>
+  <button id="chatbtn" aria-pressed="false">Chat</button>
+  <button id="share">Share screen</button>
+  <button id="leave">Leave</button>
+</div>
+<aside>
+  <div id="people">
+    <video id="them" autoplay playsinline></video>
+    <video id="me" autoplay playsinline muted></video>
+  </div>
+  <div id="chat" hidden>
+    <div id="log" aria-live="polite"></div>
+    <input id="msg" placeholder="Type a message and press Enter" aria-label="Chat message">
+  </div>
+</aside>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const board = $('board'), ctx = board.getContext('2d');
+const room = new URLSearchParams(location.hash.slice(1)).get('join');
+const isTeacher = !room;
+let peer, stream, link, call, screen, tool = 'pen', current = null, items = [], queued = false;
+const mine = [], pictures = {};
+const say = t => $('status').textContent = t;
+const newId = () => crypto.randomUUID();
+if (!isTeacher) { $('join').textContent = 'Join class'; $('clear').hidden = true; }
+
+/* board */
+function redraw() {
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 1600, 900);
+  for (const i of items) {
+    ctx.strokeStyle = ctx.fillStyle = i.c; ctx.lineWidth = i.w;
+    ctx.lineCap = ctx.lineJoin = 'round';
+    const [a, b] = [i.p?.[0], i.p?.[i.p.length - 1]];
+    if (i.t === 'image') {
+      let img = pictures[i.id];
+      if (!img) { img = pictures[i.id] = new Image(); img.onload = redraw; img.src = i.src; }
+      if (img.complete && img.width) {
+        const k = Math.min(1600 / img.width, 900 / img.height);
+        ctx.drawImage(img, 0, 0, img.width * k, img.height * k);
+      }
+    } else if (i.t === 'text') { ctx.font = (18 + i.w * 3) + 'px system-ui'; ctx.fillText(i.text, a[0], a[1]); }
+    else if (i.t === 'rect') ctx.strokeRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+    else {
+      ctx.beginPath();
+      if (i.t === 'ellipse') ctx.ellipse((a[0]+b[0])/2, (a[1]+b[1])/2, Math.abs(b[0]-a[0])/2, Math.abs(b[1]-a[1])/2, 0, 0, 7);
+      else { ctx.moveTo(a[0], a[1]); i.p.forEach(q => ctx.lineTo(q[0], q[1])); }
+      ctx.stroke();
+    }
+  }
+}
+function send(m) { if (link?.open) link.send(m); }
+function upsert(item) {
+  const n = items.findIndex(i => i.id === item.id);
+  if (n < 0) items.push(item); else items[n] = item;
+  redraw();
+}
+function add(item) { mine.push(item.id); upsert(item); send({ type: 'item', item }); }
+function point(e) {
+  const r = board.getBoundingClientRect();
+  return [(e.clientX - r.left) * 1600 / r.width, (e.clientY - r.top) * 900 / r.height];
+}
+board.onpointerdown = e => {
+  const p = point(e), w = +$('size').value, c = $('color').value;
+  if (tool === 'text') {
+    const text = prompt('Text to add');
+    if (text) add({ id: newId(), t: 'text', text, p: [p], c, w });
+    return;
+  }
+  board.setPointerCapture(e.pointerId);
+  const pressure = e.pointerType === 'pen' ? 0.5 + e.pressure : 1;
+  current = tool === 'eraser' ? { id: newId(), t: 'pen', p: [p], c: '#ffffff', w: +$('esize').value }
+    : { id: newId(), t: tool, p: [p], c, w: w * pressure };
+  add(current);
+};
+board.onpointermove = e => {
+  if (!current) return;
+  if (current.t === 'pen') current.p.push(point(e)); else current.p[1] = point(e);
+  redraw();
+  if (!queued) {
+    queued = true; const item = current;
+    setTimeout(() => { queued = false; send({ type: 'item', item }); }, 40);
+  }
+};
+board.onpointerup = board.onpointercancel = () => { if (current) send({ type: 'item', item: current }); current = null; };
+document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => {
+  tool = b.dataset.t;
+  document.querySelectorAll('[data-t]').forEach(x => x.setAttribute('aria-pressed', x === b));
+});
+function remove(id) { items = items.filter(i => i.id !== id); redraw(); }
+$('undo').onclick = () => { const id = mine.pop(); if (id) { remove(id); send({ type: 'remove', id }); } };
+let armed;
+$('clear').onclick = () => {
+  const b = $('clear');
+  if (!armed) { b.textContent = 'Click again'; armed = setTimeout(() => { armed = 0; b.textContent = 'Clear board'; }, 3000); return; }
+  clearTimeout(armed); armed = 0; b.textContent = 'Clear board';
+  items = []; current = null; mine.length = 0; redraw(); send({ type: 'all', items });
+};
+$('save').onclick = () => { const a = document.createElement('a'); a.href = board.toDataURL(); a.download = 'class-notes.png'; a.click(); };
+$('image').onchange = async e => {
+  const file = e.target.files[0]; if (!file) return;
+  const bmp = await createImageBitmap(file), small = document.createElement('canvas');
+  const k = Math.min(1, 1600 / bmp.width, 900 / bmp.height);
+  small.width = bmp.width * k; small.height = bmp.height * k;
+  const s = small.getContext('2d'); s.fillStyle = '#fff'; s.fillRect(0, 0, small.width, small.height);
+  s.drawImage(bmp, 0, 0, small.width, small.height);
+  add({ id: newId(), t: 'image', src: small.toDataURL('image/jpeg', 0.8) });
+  e.target.value = '';
+};
+redraw();
+
+/* chat */
+function chat(who, text) {
+  const line = document.createElement('div'); line.textContent = who + ': ' + text;
+  $('log').append(line); $('log').scrollTop = 1e6;
+}
+$('msg').onkeydown = e => {
+  const text = e.target.value.trim();
+  if (e.key !== 'Enter' || !text) return;
+  if (!link?.open) return say('Not connected yet, message not sent');
+  send({ type: 'chat', text }); chat('You', text); e.target.value = '';
+};
+
+/* call */
+const track = kind => stream?.getTracks().find(t => t.kind === kind);
+function toggle(kind, button, off, on) {
+  const t = track(kind); if (!t) return;
+  t.enabled = !t.enabled; button.textContent = t.enabled ? off : on;
+}
+$('mic').onclick = () => toggle('audio', $('mic'), 'Mute mic', 'Unmute mic');
+$('cam').onclick = () => toggle('video', $('cam'), 'Turn camera off', 'Turn camera on');
+let shareCall, incoming = false;
+function layout() {
+  const on = c => document.body.classList.contains(c);
+  document.body.classList.toggle('sharing', incoming);
+  document.body.classList.toggle('side', on('board') || incoming || !$('chat').hidden);
+}
+function endIncoming() { incoming = false; $('screen').srcObject = null; layout(); }
+function stopShare() {
+  if (!screen) return;
+  screen.getTracks().forEach(t => t.stop()); screen = null;
+  shareCall?.close(); send({ type: 'unshare' }); $('share').textContent = 'Share screen';
+}
+$('share').onclick = async () => {
+  if (screen) return stopShare();
+  if (!link?.open) return say('Connect first, then share your screen');
+  try { screen = await navigator.mediaDevices.getDisplayMedia({ video: true }); }
+  catch { return say('Screen sharing was not started'); }
+  screen.getVideoTracks()[0].onended = stopShare;
+  setView(false);
+  shareCall = peer.call(link.peer, screen, { metadata: { screen: true } });
+  $('share').textContent = 'Stop sharing';
+};
+function showScreen(c) {
+  c.answer(); c.on('stream', s => { incoming = true; $('screen').srcObject = s; layout(); });
+}
+function view(on) { if (on) stopShare(); document.body.classList.toggle('board', on); $('wb').setAttribute('aria-pressed', on); layout(); }
+function setView(on) { view(on); send({ type: 'view', on }); }
+$('wb').onclick = () => setView(!document.body.classList.contains('board'));
+$('chatbtn').onclick = () => {
+  const box = $('chat'); box.hidden = !box.hidden;
+  $('chatbtn').setAttribute('aria-pressed', !box.hidden); $('chatbtn').textContent = 'Chat';
+  layout();
+};
+$('leave').onclick = () => { peer?.destroy(); location.reload(); };
+
+function useLink(conn) {
+  link = conn;
+  conn.on('data', m => {
+    if (m.type === 'item') upsert(m.item);
+    if (m.type === 'remove') remove(m.id);
+    if (m.type === 'all') { items = m.items; redraw(); }
+    if (m.type === 'view') view(m.on);
+    if (m.type === 'unshare') endIncoming();
+    if (m.type === 'chat') { chat(isTeacher ? 'Student' : 'Teacher', m.text); if ($('chat').hidden) $('chatbtn').textContent = 'Chat (new)'; }
+  });
+  conn.on('open', () => { say('Connected'); if (isTeacher) { send({ type: 'all', items }); send({ type: 'view', on: document.body.classList.contains('board') }); } });
+  conn.on('close', () => { say('The other person left'); $('them').srcObject = null; endIncoming(); stopShare(); });
+}
+function useCall(c) { call = c; c.on('stream', s => $('them').srcObject = s); }
+
+$('join').onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: true });
+  } catch { return say('Allow camera and microphone in the browser, then try again'); }
+  $('me').srcObject = stream; $('join').hidden = true; say('Connecting…');
+  let myId;
+  if (isTeacher) {
+    try { myId = localStorage.getItem('roomId'); } catch {}
+    myId = myId || 'class-' + newId();
+    try { localStorage.setItem('roomId', myId); } catch {}
+  }
+  peer = new Peer(myId);
+  peer.on('error', err => say('Connection problem (' + err.type + '). Press Leave and try again'));
+  peer.on('open', id => {
+    if (!isTeacher) {
+      peer.on('call', c => { if (c.peer === room && c.metadata?.screen) showScreen(c); });
+      useLink(peer.connect(room, { reliable: true }));
+      return useCall(peer.call(room, stream));
+    }
+    say('Waiting for your student'); $('copy').hidden = false;
+    $('copy').onclick = async () => {
+      await navigator.clipboard.writeText(location.href.split('#')[0] + '#join=' + id);
+      say('Link copied');
+    };
+  });
+  if (isTeacher) {
+    let student;
+    peer.on('connection', conn => {
+      if (link?.open && conn.peer !== student) return conn.close();
+      student = conn.peer; useLink(conn);
+    });
+    peer.on('call', c => {
+      if (student && c.peer !== student) return c.close();
+      if (c.metadata?.screen) return showScreen(c);
+      c.answer(stream); useCall(c);
+    });
+  }
+};
+</script>
+</body>
+</html>
