@@ -211,7 +211,7 @@ function chat(who, text) {
 $('msg').onkeydown = e => {
   const text = e.target.value.trim();
   if (e.key !== 'Enter' || !text) return;
-  if (!link?.open) return say('Not connected yet, message not sent');
+  if (!link?.open) return say(isTeacher ? 'Admit your student first, then send the message' : 'Wait until the teacher admits you');
   send({ type: 'chat', text }); chat('You', text); e.target.value = '';
 };
 
@@ -293,7 +293,7 @@ function useLink(conn) {
     if (m.type === 'all') { items = m.items; redraw(); }
     if (m.type === 'view') view(m.on);
     if (m.type === 'unshare') endIncoming();
-    if (m.type === 'chat') { chat(isTeacher ? 'Student' : 'Teacher', m.text); if ($('chat').hidden) $('chatbtn').textContent = 'Chat (new)'; }
+    if (m.type === 'chat') { chat(isTeacher ? 'Student' : 'Teacher', m.text); if ($('chat').hidden) $('chatbtn').click(); }
   });
   const opened = () => {
     if (!isTeacher) return say('Waiting for the teacher to admit you');
