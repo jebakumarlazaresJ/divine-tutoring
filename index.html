@@ -63,6 +63,7 @@ body:not(.board) #pager{display:none}
 body:not(.board) #zoom,body.sharing #zoom{display:none}
 body.side main{overflow:auto;justify-content:flex-start;align-items:flex-start}
 main canvas#board{margin:auto;flex:none}
+body:not(.board) #addpage,body.sharing #addpage{display:none}
 </style>
 </head>
 <body>
@@ -88,6 +89,7 @@ main canvas#board{margin:auto;flex:none}
   <button id="undo">Undo</button>
   <label class="file">Add image<input type="file" id="image" accept="image/*" hidden></label>
   <label class="file" id="docbtn">Open PDF<input type="file" id="doc" accept="application/pdf,.pdf" hidden></label>
+  <button id="closedoc" hidden>Close PDF</button>
   <button id="clear">Clear board</button>
   <button id="save">Save board</button>
 </nav>
@@ -101,6 +103,7 @@ main canvas#board{margin:auto;flex:none}
   <button id="chatbtn" aria-pressed="false">Chat</button>
   <button id="share">Share screen</button>
   <span id="pager" hidden><button id="prev">‹ Previous</button> <b id="pageno"></b> <button id="next">Next ›</button></span>
+  <button id="addpage">+ New page</button>
   <span id="zoom"><button id="zout" aria-label="Zoom out">−</button> <button id="zfit" title="Fit to screen">100%</button> <button id="zin" aria-label="Zoom in">+</button></span>
   <button id="leave">Leave</button>
 </div>
@@ -127,7 +130,8 @@ const newId = () => crypto.randomUUID();
 if (!isTeacher) { $('docbtn').hidden = true; $('name').hidden = false; $('join').textContent = 'Join class'; $('clear').hidden = true; }
 
 /* board */
-let page = 0;
+let page = 0, count = 0;
+const lastPage = () => Math.max(count, ...items.map(i => i.pg));
 const ink = document.createElement('canvas'); ink.width = 1600; ink.height = 900;
 const pen = ink.getContext('2d');
 function redraw() {
@@ -156,12 +160,13 @@ function redraw() {
     }
   }
   ctx.drawImage(ink, 0, 0);
-  const last = Math.max(0, ...items.map(i => i.pg));
+  const last = lastPage();
+  $('closedoc').hidden = !isTeacher || !items.some(i => i.doc);
   $('pager').hidden = !last; $('pageno').textContent = page ? 'Page ' + page + ' of ' + last : 'Blank board';
 }
 function setPage(n, tell = true) {
-  page = Math.max(0, Math.min(n, ...[Math.max(0, ...items.map(i => i.pg))])); current = null; redraw();
-  if (tell) send({ type: 'page', page });
+  page = Math.max(0, Math.min(n, lastPage())); current = null; redraw();
+  if (tell) send({ type: 'page', page, count });
 }
 let scale = 1;
 function zoom(z) {
@@ -175,6 +180,16 @@ function zoom(z) {
 $('zin').onclick = () => zoom(scale + 0.25);
 $('zout').onclick = () => zoom(scale - 0.25);
 $('zfit').onclick = () => zoom(1);
+$('addpage').onclick = () => { count = lastPage() + 1; setPage(count); };
+let closing;
+$('closedoc').onclick = () => {
+  const b = $('closedoc'), reset = () => { closing = 0; b.textContent = 'Close PDF'; };
+  if (!closing) { b.textContent = 'Click again'; closing = setTimeout(reset, 3000); return; }
+  clearTimeout(closing); reset();
+  const n = items.filter(i => i.doc).length, last = lastPage();
+  items = items.filter(i => i.pg === 0 || i.pg > n).map(i => i.pg ? { ...i, pg: i.pg - n } : i);
+  count = last - n; page = 0; current = null; redraw(); send({ type: 'all', items, page, count });
+};
 $('prev').onclick = () => setPage(page - 1);
 $('next').onclick = () => setPage(page + 1);
 $('doc').onchange = async e => {
@@ -191,10 +206,10 @@ $('doc').onchange = async e => {
       const view = pg.getViewport({ scale: Math.min(1600 / base.width, 900 / base.height) });
       const c = document.createElement('canvas'); c.width = view.width; c.height = view.height;
       await pg.render({ canvasContext: c.getContext('2d'), viewport: view }).promise;
-      pages.push({ id: newId(), t: 'image', pg: n, src: c.toDataURL('image/jpeg', 0.8) });
+      pages.push({ id: newId(), t: 'image', doc: true, pg: n, src: c.toDataURL('image/jpeg', 0.8) });
     }
-    items = items.filter(i => i.pg === 0).concat(pages); mine.length = 0;
-    page = 1; setView(true); redraw(); send({ type: 'all', items, page });
+    items = items.filter(i => i.pg === 0).concat(pages); count = total; mine.length = 0;
+    page = 1; setView(true); redraw(); send({ type: 'all', items, page, count });
     say(pdf.numPages > 30 ? 'Opened the first 30 pages' : 'PDF opened');
   } catch { say('Could not open that PDF'); }
 };
@@ -243,7 +258,7 @@ $('clear').onclick = () => {
   const b = $('clear');
   if (!armed) { b.textContent = 'Click again'; armed = setTimeout(() => { armed = 0; b.textContent = 'Clear board'; }, 3000); return; }
   clearTimeout(armed); armed = 0; b.textContent = 'Clear board';
-  items = items.filter(i => i.pg !== page || (i.pg && i.t === 'image')); current = null; mine.length = 0; redraw(); send({ type: 'all', items, page });
+  items = items.filter(i => i.pg !== page || i.doc); current = null; mine.length = 0; redraw(); send({ type: 'all', items, page, count });
 };
 $('save').onclick = () => { const a = document.createElement('a'); a.href = board.toDataURL(); a.download = 'class-notes.png'; a.click(); };
 $('image').onchange = async e => {
@@ -345,15 +360,15 @@ function useLink(conn) {
     if (m.type === 'all' && !isTeacher) say('Connected');
     if (m.type === 'item') upsert(m.item);
     if (m.type === 'remove') remove(m.id);
-    if (m.type === 'all') { items = m.items; page = m.page; redraw(); }
-    if (m.type === 'page') setPage(m.page, false);
+    if (m.type === 'all') { items = m.items; page = m.page; count = m.count; redraw(); }
+    if (m.type === 'page') { count = m.count; setPage(m.page, false); }
     if (m.type === 'view') view(m.on);
     if (m.type === 'unshare') endIncoming();
     if (m.type === 'chat') { chat(isTeacher ? 'Student' : 'Teacher', m.text); if ($('chat').hidden) $('chatbtn').click(); }
   });
   const opened = () => {
     if (!isTeacher) return say('Waiting for the teacher to admit you');
-    say('Connected'); send({ type: 'all', items, page }); send({ type: 'view', on: document.body.classList.contains('board') });
+    say('Connected'); send({ type: 'all', items, page, count }); send({ type: 'view', on: document.body.classList.contains('board') });
   };
   if (conn.open) opened(); else conn.on('open', opened);
   conn.on('close', () => {
