@@ -59,6 +59,10 @@ body.sharing #screen{display:block;width:100%;height:100%;aspect-ratio:auto}
 #ask{background:#fff3cd;padding:4px 10px;border-radius:8px}
 #kick{color:var(--stop);border-color:var(--stop)}
 @media(max-width:860px){#ask{width:100%}}
+body:not(.board) #pager{display:none}
+body:not(.board) #zoom,body.sharing #zoom{display:none}
+body.side main{overflow:auto;justify-content:flex-start;align-items:flex-start}
+main canvas#board{margin:auto;flex:none}
 </style>
 </head>
 <body>
@@ -83,6 +87,7 @@ body.sharing #screen{display:block;width:100%;height:100%;aspect-ratio:auto}
   <label class="range">Eraser size<input type="range" id="esize" min="10" max="150" value="40"></label>
   <button id="undo">Undo</button>
   <label class="file">Add image<input type="file" id="image" accept="image/*" hidden></label>
+  <label class="file" id="docbtn">Open PDF<input type="file" id="doc" accept="application/pdf,.pdf" hidden></label>
   <button id="clear">Clear board</button>
   <button id="save">Save board</button>
 </nav>
@@ -95,6 +100,8 @@ body.sharing #screen{display:block;width:100%;height:100%;aspect-ratio:auto}
   <button id="wb" aria-pressed="false">Whiteboard</button>
   <button id="chatbtn" aria-pressed="false">Chat</button>
   <button id="share">Share screen</button>
+  <span id="pager" hidden><button id="prev">‹ Previous</button> <b id="pageno"></b> <button id="next">Next ›</button></span>
+  <span id="zoom"><button id="zout" aria-label="Zoom out">−</button> <button id="zfit" title="Fit to screen">100%</button> <button id="zin" aria-label="Zoom in">+</button></span>
   <button id="leave">Leave</button>
 </div>
 <aside>
@@ -117,39 +124,87 @@ let peer, stream, link, call, screen, tool = 'pen', current = null, items = [], 
 const mine = [], pictures = {};
 const say = t => $('status').textContent = t;
 const newId = () => crypto.randomUUID();
-if (!isTeacher) { $('name').hidden = false; $('join').textContent = 'Join class'; $('clear').hidden = true; }
+if (!isTeacher) { $('docbtn').hidden = true; $('name').hidden = false; $('join').textContent = 'Join class'; $('clear').hidden = true; }
 
 /* board */
+let page = 0;
+const ink = document.createElement('canvas'); ink.width = 1600; ink.height = 900;
+const pen = ink.getContext('2d');
 function redraw() {
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 1600, 900);
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 1600, 900); pen.clearRect(0, 0, 1600, 900);
   for (const i of items) {
-    ctx.strokeStyle = ctx.fillStyle = i.c; ctx.lineWidth = i.w;
-    ctx.lineCap = ctx.lineJoin = 'round';
-    const [a, b] = [i.p?.[0], i.p?.[i.p.length - 1]];
+    if (i.pg !== page) continue;
     if (i.t === 'image') {
       let img = pictures[i.id];
       if (!img) { img = pictures[i.id] = new Image(); img.onload = redraw; img.src = i.src; }
       if (img.complete && img.width) {
         const k = Math.min(1600 / img.width, 900 / img.height);
-        ctx.drawImage(img, 0, 0, img.width * k, img.height * k);
+        ctx.drawImage(img, (1600 - img.width * k) / 2, 0, img.width * k, img.height * k);
       }
-    } else if (i.t === 'text') { ctx.font = (18 + i.w * 3) + 'px system-ui'; ctx.fillText(i.text, a[0], a[1]); }
-    else if (i.t === 'rect') ctx.strokeRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+      continue;
+    }
+    pen.globalCompositeOperation = i.erase ? 'destination-out' : 'source-over';
+    pen.strokeStyle = pen.fillStyle = i.c; pen.lineWidth = i.w; pen.lineCap = pen.lineJoin = 'round';
+    const a = i.p[0], b = i.p[i.p.length - 1];
+    if (i.t === 'text') { pen.font = (18 + i.w * 3) + 'px system-ui'; pen.fillText(i.text, a[0], a[1]); }
+    else if (i.t === 'rect') pen.strokeRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
     else {
-      ctx.beginPath();
-      if (i.t === 'ellipse') ctx.ellipse((a[0]+b[0])/2, (a[1]+b[1])/2, Math.abs(b[0]-a[0])/2, Math.abs(b[1]-a[1])/2, 0, 0, 7);
-      else { ctx.moveTo(a[0], a[1]); i.p.forEach(q => ctx.lineTo(q[0], q[1])); }
-      ctx.stroke();
+      pen.beginPath();
+      if (i.t === 'ellipse') pen.ellipse((a[0]+b[0])/2, (a[1]+b[1])/2, Math.abs(b[0]-a[0])/2, Math.abs(b[1]-a[1])/2, 0, 0, 7);
+      else { pen.moveTo(a[0], a[1]); i.p.forEach(q => pen.lineTo(q[0], q[1])); }
+      pen.stroke();
     }
   }
+  ctx.drawImage(ink, 0, 0);
+  const last = Math.max(0, ...items.map(i => i.pg));
+  $('pager').hidden = !last; $('pageno').textContent = page ? 'Page ' + page + ' of ' + last : 'Blank board';
 }
+function setPage(n, tell = true) {
+  page = Math.max(0, Math.min(n, ...[Math.max(0, ...items.map(i => i.pg))])); current = null; redraw();
+  if (tell) send({ type: 'page', page });
+}
+let scale = 1;
+function zoom(z) {
+  const c = $('board'), m = c.parentElement;
+  scale = Math.max(1, Math.min(3, z));
+  const fit = Math.min(m.clientWidth - 28, (m.clientHeight - 28) * 16 / 9);
+  c.style.maxWidth = c.style.maxHeight = scale > 1 ? 'none' : '';
+  c.style.width = scale > 1 ? fit * scale + 'px' : '';
+  $('zfit').textContent = Math.round(scale * 100) + '%';
+}
+$('zin').onclick = () => zoom(scale + 0.25);
+$('zout').onclick = () => zoom(scale - 0.25);
+$('zfit').onclick = () => zoom(1);
+$('prev').onclick = () => setPage(page - 1);
+$('next').onclick = () => setPage(page + 1);
+$('doc').onchange = async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  try {
+    say('Opening PDF…');
+    const pdfjs = await import('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs');
+    pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs';
+    const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise;
+    const total = Math.min(pdf.numPages, 30), pages = [];
+    for (let n = 1; n <= total; n++) {
+      const pg = await pdf.getPage(n), base = pg.getViewport({ scale: 1 });
+      const view = pg.getViewport({ scale: Math.min(1600 / base.width, 900 / base.height) });
+      const c = document.createElement('canvas'); c.width = view.width; c.height = view.height;
+      await pg.render({ canvasContext: c.getContext('2d'), viewport: view }).promise;
+      pages.push({ id: newId(), t: 'image', pg: n, src: c.toDataURL('image/jpeg', 0.8) });
+    }
+    items = items.filter(i => i.pg === 0).concat(pages); mine.length = 0;
+    page = 1; setView(true); redraw(); send({ type: 'all', items, page });
+    say(pdf.numPages > 30 ? 'Opened the first 30 pages' : 'PDF opened');
+  } catch { say('Could not open that PDF'); }
+};
 function send(m) { if (link?.open) link.send(m); }
 function upsert(item) {
   const n = items.findIndex(i => i.id === item.id);
   if (n < 0) items.push(item); else items[n] = item;
   redraw();
 }
-function add(item) { mine.push(item.id); upsert(item); send({ type: 'item', item }); }
+function add(item) { item.pg = page; mine.push(item.id); upsert(item); send({ type: 'item', item }); }
 function point(e) {
   const r = board.getBoundingClientRect();
   return [(e.clientX - r.left) * 1600 / r.width, (e.clientY - r.top) * 900 / r.height];
@@ -163,7 +218,7 @@ board.onpointerdown = e => {
   }
   board.setPointerCapture(e.pointerId);
   const pressure = e.pointerType === 'pen' ? 0.5 + e.pressure : 1;
-  current = tool === 'eraser' ? { id: newId(), t: 'pen', p: [p], c: '#ffffff', w: +$('esize').value }
+  current = tool === 'eraser' ? { id: newId(), t: 'pen', p: [p], c: '#000000', erase: true, w: +$('esize').value }
     : { id: newId(), t: tool, p: [p], c, w: w * pressure };
   add(current);
 };
@@ -188,7 +243,7 @@ $('clear').onclick = () => {
   const b = $('clear');
   if (!armed) { b.textContent = 'Click again'; armed = setTimeout(() => { armed = 0; b.textContent = 'Clear board'; }, 3000); return; }
   clearTimeout(armed); armed = 0; b.textContent = 'Clear board';
-  items = []; current = null; mine.length = 0; redraw(); send({ type: 'all', items });
+  items = items.filter(i => i.pg !== page || (i.pg && i.t === 'image')); current = null; mine.length = 0; redraw(); send({ type: 'all', items, page });
 };
 $('save').onclick = () => { const a = document.createElement('a'); a.href = board.toDataURL(); a.download = 'class-notes.png'; a.click(); };
 $('image').onchange = async e => {
@@ -290,14 +345,15 @@ function useLink(conn) {
     if (m.type === 'all' && !isTeacher) say('Connected');
     if (m.type === 'item') upsert(m.item);
     if (m.type === 'remove') remove(m.id);
-    if (m.type === 'all') { items = m.items; redraw(); }
+    if (m.type === 'all') { items = m.items; page = m.page; redraw(); }
+    if (m.type === 'page') setPage(m.page, false);
     if (m.type === 'view') view(m.on);
     if (m.type === 'unshare') endIncoming();
     if (m.type === 'chat') { chat(isTeacher ? 'Student' : 'Teacher', m.text); if ($('chat').hidden) $('chatbtn').click(); }
   });
   const opened = () => {
     if (!isTeacher) return say('Waiting for the teacher to admit you');
-    say('Connected'); send({ type: 'all', items }); send({ type: 'view', on: document.body.classList.contains('board') });
+    say('Connected'); send({ type: 'all', items, page }); send({ type: 'view', on: document.body.classList.contains('board') });
   };
   if (conn.open) opened(); else conn.on('open', opened);
   conn.on('close', () => {
