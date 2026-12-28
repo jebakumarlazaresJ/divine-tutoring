@@ -127,7 +127,7 @@ let peer, stream, link, call, screen, tool = 'pen', current = null, items = [], 
 const mine = [], pictures = {};
 const say = t => $('status').textContent = t;
 const newId = () => crypto.randomUUID();
-if (!isTeacher) { $('docbtn').hidden = true; $('name').hidden = false; $('join').textContent = 'Join class'; $('clear').hidden = true; }
+if (!isTeacher) { for (const el of [$('wb'), $('share'), $('prev'), $('next'), $('addpage'), $('image').parentElement]) el.hidden = true; $('docbtn').hidden = true; $('name').hidden = false; $('join').textContent = 'Join class'; $('clear').hidden = true; }
 
 /* board */
 let page = 0, count = 0;
@@ -186,9 +186,13 @@ $('closedoc').onclick = () => {
   const b = $('closedoc'), reset = () => { closing = 0; b.textContent = 'Close PDF'; };
   if (!closing) { b.textContent = 'Click again'; closing = setTimeout(reset, 3000); return; }
   clearTimeout(closing); reset();
+  closeDoc(); send({ type: 'closedoc' });
+};
+function clearPage(pg) { items = items.filter(i => i.pg !== pg || i.doc); current = null; mine.length = 0; redraw(); }
+function closeDoc() {
   const n = items.filter(i => i.doc).length, last = lastPage();
   items = items.filter(i => i.pg === 0 || i.pg > n).map(i => i.pg ? { ...i, pg: i.pg - n } : i);
-  count = last - n; page = 0; current = null; redraw(); send({ type: 'all', items, page, count });
+  count = last - n; page = 0; current = null; redraw();
 };
 $('prev').onclick = () => setPage(page - 1);
 $('next').onclick = () => setPage(page + 1);
@@ -200,20 +204,25 @@ $('doc').onchange = async e => {
     const pdfjs = await import('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs');
     pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs';
     const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise;
-    const total = Math.min(pdf.numPages, 30), pages = [];
+    const total = Math.min(pdf.numPages, 150), pages = [];
     for (let n = 1; n <= total; n++) {
+      say('Opening page ' + n + ' of ' + total);
       const pg = await pdf.getPage(n), base = pg.getViewport({ scale: 1 });
       const view = pg.getViewport({ scale: Math.min(1600 / base.width, 900 / base.height) });
       const c = document.createElement('canvas'); c.width = view.width; c.height = view.height;
       await pg.render({ canvasContext: c.getContext('2d'), viewport: view }).promise;
-      pages.push({ id: newId(), t: 'image', doc: true, pg: n, src: c.toDataURL('image/jpeg', 0.8) });
+      pages.push({ id: newId(), t: 'image', doc: true, pg: n, src: c.toDataURL('image/jpeg', 0.7) });
     }
     items = items.filter(i => i.pg === 0).concat(pages); count = total; mine.length = 0;
-    page = 1; setView(true); redraw(); send({ type: 'all', items, page, count });
-    say(pdf.numPages > 30 ? 'Opened the first 30 pages' : 'PDF opened');
+    page = 1; setView(true); redraw(); sendBoard();
+    say(pdf.numPages > 150 ? 'Opened the first 150 pages' : 'PDF opened');
   } catch { say('Could not open that PDF'); }
 };
 function send(m) { if (link?.open) link.send(m); }
+function sendBoard() {
+  send({ type: 'all', items: items.filter(i => !i.doc), page, count });
+  items.filter(i => i.doc).forEach(item => send({ type: 'item', item }));
+}
 function upsert(item) {
   const n = items.findIndex(i => i.id === item.id);
   if (n < 0) items.push(item); else items[n] = item;
@@ -258,7 +267,7 @@ $('clear').onclick = () => {
   const b = $('clear');
   if (!armed) { b.textContent = 'Click again'; armed = setTimeout(() => { armed = 0; b.textContent = 'Clear board'; }, 3000); return; }
   clearTimeout(armed); armed = 0; b.textContent = 'Clear board';
-  items = items.filter(i => i.pg !== page || i.doc); current = null; mine.length = 0; redraw(); send({ type: 'all', items, page, count });
+  clearPage(page); send({ type: 'clearpage', pg: page });
 };
 $('save').onclick = () => { const a = document.createElement('a'); a.href = board.toDataURL(); a.download = 'class-notes.png'; a.click(); };
 $('image').onchange = async e => {
@@ -358,6 +367,10 @@ function useLink(conn) {
       $('them').srcObject = null; return say(m.text);
     }
     if (m.type === 'all' && !isTeacher) say('Connected');
+    if (isTeacher && ['view', 'page', 'all', 'clearpage', 'closedoc'].includes(m.type)) return;
+    if (isTeacher && m.type === 'item' && m.item.t === 'image') return;
+    if (m.type === 'clearpage') clearPage(m.pg);
+    if (m.type === 'closedoc') closeDoc();
     if (m.type === 'item') upsert(m.item);
     if (m.type === 'remove') remove(m.id);
     if (m.type === 'all') { items = m.items; page = m.page; count = m.count; redraw(); }
@@ -368,7 +381,7 @@ function useLink(conn) {
   });
   const opened = () => {
     if (!isTeacher) return say('Waiting for the teacher to admit you');
-    say('Connected'); send({ type: 'all', items, page, count }); send({ type: 'view', on: document.body.classList.contains('board') });
+    say('Connected'); sendBoard(); send({ type: 'view', on: document.body.classList.contains('board') });
   };
   if (conn.open) opened(); else conn.on('open', opened);
   conn.on('close', () => {
