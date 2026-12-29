@@ -103,7 +103,7 @@ body:not(.board) #addpage,body.sharing #addpage{display:none}
   <button id="chatbtn" aria-pressed="false">Chat</button>
   <button id="share">Share screen</button>
   <span id="pager" hidden><button id="prev">‹ Previous</button> <b id="pageno"></b> <button id="next">Next ›</button></span>
-  <button id="addpage">+ New page</button>
+  <button id="addpage">+ Insert page</button>
   <span id="zoom"><button id="zout" aria-label="Zoom out">−</button> <button id="zfit" title="Fit to screen">100%</button> <button id="zin" aria-label="Zoom in">+</button></span>
   <button id="leave">Leave</button>
 </div>
@@ -180,7 +180,12 @@ function zoom(z) {
 $('zin').onclick = () => zoom(scale + 0.25);
 $('zout').onclick = () => zoom(scale - 0.25);
 $('zfit').onclick = () => zoom(1);
-$('addpage').onclick = () => { count = lastPage() + 1; setPage(count); };
+function insertPage(after) {
+  const last = lastPage();
+  items.forEach(i => { if (i.pg > after) i.pg++; });
+  count = last + 1; redraw();
+}
+$('addpage').onclick = () => { const after = page; insertPage(after); send({ type: 'insert', after }); setPage(after + 1); };
 let closing;
 $('closedoc').onclick = () => {
   const b = $('closedoc'), reset = () => { closing = 0; b.textContent = 'Close PDF'; };
@@ -190,10 +195,11 @@ $('closedoc').onclick = () => {
 };
 function clearPage(pg) { items = items.filter(i => i.pg !== pg || i.doc); current = null; mine.length = 0; redraw(); }
 function closeDoc() {
-  const n = items.filter(i => i.doc).length, last = lastPage();
-  items = items.filter(i => i.pg === 0 || i.pg > n).map(i => i.pg ? { ...i, pg: i.pg - n } : i);
-  count = last - n; page = 0; current = null; redraw();
-};
+  const gone = [...new Set(items.filter(i => i.doc).map(i => i.pg))], last = lastPage();
+  items = items.filter(i => !gone.includes(i.pg));
+  items.forEach(i => { i.pg -= gone.filter(g => g < i.pg).length; });
+  count = last - gone.length; page = 0; current = null; redraw();
+}
 $('prev').onclick = () => setPage(page - 1);
 $('next').onclick = () => setPage(page + 1);
 $('doc').onchange = async e => {
@@ -221,7 +227,15 @@ $('doc').onchange = async e => {
 function send(m) { if (link?.open) link.send(m); }
 function sendBoard() {
   send({ type: 'all', items: items.filter(i => !i.doc), page, count });
-  items.filter(i => i.doc).forEach(item => send({ type: 'item', item }));
+  sendPages(link, items.filter(i => i.doc));
+}
+async function sendPages(to, list) {
+  for (const item of list) {
+    while (to.open && (to.dataChannel?.bufferedAmount > 200000 || to.bufferSize > 0)) await new Promise(r => setTimeout(r, 100));
+    if (link !== to || !to.open) return;
+    if (items.includes(item)) send({ type: 'item', item });
+    await new Promise(r => setTimeout(r, 200));
+  }
 }
 function upsert(item) {
   const n = items.findIndex(i => i.id === item.id);
@@ -367,10 +381,11 @@ function useLink(conn) {
       $('them').srcObject = null; return say(m.text);
     }
     if (m.type === 'all' && !isTeacher) say('Connected');
-    if (isTeacher && ['view', 'page', 'all', 'clearpage', 'closedoc'].includes(m.type)) return;
+    if (isTeacher && ['view', 'page', 'all', 'clearpage', 'closedoc', 'insert'].includes(m.type)) return;
     if (isTeacher && m.type === 'item' && m.item.t === 'image') return;
     if (m.type === 'clearpage') clearPage(m.pg);
     if (m.type === 'closedoc') closeDoc();
+    if (m.type === 'insert') insertPage(m.after);
     if (m.type === 'item') upsert(m.item);
     if (m.type === 'remove') remove(m.id);
     if (m.type === 'all') { items = m.items; page = m.page; count = m.count; redraw(); }
@@ -389,11 +404,23 @@ function useLink(conn) {
     link = null; say('The other person left'); $('them').srcObject = null; $('kick').hidden = true; endIncoming(); stopShare();
   });
 }
-function useCall(c) { call = c; c.on('stream', s => $('them').srcObject = s); }
+function tune(c) {
+  for (const s of c.peerConnection?.getSenders() || []) {
+    if (!s.track) continue;
+    const set = s.getParameters();
+    for (const e of set.encodings || []) {
+      if (s.track.kind === 'video') { e.maxBitrate = 300000; e.networkPriority = 'low'; }
+      else e.networkPriority = 'high';
+    }
+    s.setParameters(set).catch(() => {});
+  }
+}
+function useCall(c) { call = c; c.on('stream', () => tune(c)); c.on('stream', s => $('them').srcObject = s); }
 
 $('join').onclick = async () => {
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: true });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { max: 20 } },
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   } catch { return say('Allow camera and microphone in the browser, then try again'); }
   $('me').srcObject = stream; $('join').hidden = true; $('name').hidden = true; say('Connecting…');
   let myId;
